@@ -1,13 +1,13 @@
 package com.example.galeria
 
-import android.Manifest
-import android.os.Build
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -15,9 +15,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
-import android.content.pm.PackageManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -32,47 +31,77 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private val permissions: Array<String> =
-    if (Build.VERSION.SDK_INT >= 33)
-        arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
-    else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+private const val PREFS = "galeria"
+private const val KEY_FOLDER = "folder"
+
+private fun savedFolder(context: Context): Uri? {
+    val uri = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        .getString(KEY_FOLDER, null)?.let(Uri::parse) ?: return null
+    // Só vale se a permissão persistente ainda existir.
+    val ok = context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+    return if (ok) uri else null
+}
 
 @Composable
 private fun Root() {
     val context = LocalContext.current
-    fun granted() = permissions.all {
-        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+    var folder by remember { mutableStateOf(savedFolder(context)) }
+    var reloadKey by remember { mutableIntStateOf(0) }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            context.contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString(KEY_FOLDER, uri.toString()).apply()
+            folder = uri
+        }
     }
 
-    var hasPermission by remember { mutableStateOf(granted()) }
-    val launcher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { hasPermission = granted() }
-
-    LaunchedEffect(Unit) { if (!hasPermission) launcher.launch(permissions) }
-
-    if (!hasPermission) {
+    val current = folder
+    if (current == null) {
+        // Primeira abertura: pede a pasta padrão.
         Column(
             Modifier.fillMaxSize().padding(32.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text("Precisamos de acesso às suas fotos e vídeos.")
-            Spacer(Modifier.height(16.dp))
-            Button(onClick = { launcher.launch(permissions) }) { Text("Permitir acesso") }
+            Text("Bem-vindo!", style = MaterialTheme.typography.headlineMedium)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Escolha a pasta com as fotos e vídeos que a galeria vai mostrar.",
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(24.dp))
+            Button(onClick = { picker.launch(null) }) { Text("Escolher pasta") }
         }
         return
     }
 
     var items by remember { mutableStateOf<List<MediaEntry>?>(null) }
-    LaunchedEffect(Unit) {
-        items = withContext(Dispatchers.IO) { MediaRepository.load(context) }
+    LaunchedEffect(current, reloadKey) {
+        items = null
+        items = withContext(Dispatchers.IO) { MediaRepository.loadFolder(context, current) }
     }
 
-    val list = items
-    when {
-        list == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
-        list.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Nenhuma mídia encontrada") }
-        else -> GalleryScreen(list)
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Galeria", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            TextButton(onClick = { reloadKey++ }) { Text("Atualizar") }
+            TextButton(onClick = { picker.launch(null) }) { Text("Trocar pasta") }
+        }
+
+        val list = items
+        when {
+            list == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+            list.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) {
+                Text("Nenhuma foto ou vídeo nesta pasta", textAlign = TextAlign.Center)
+            }
+            else -> GalleryScreen(list)
+        }
     }
 }

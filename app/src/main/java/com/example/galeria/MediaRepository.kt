@@ -1,10 +1,12 @@
 package com.example.galeria
 
-import android.content.ContentUris
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.os.Build
-import android.provider.MediaStore.MediaColumns
+import android.provider.DocumentsContract
+import android.provider.DocumentsContract.Document
 
 data class MediaEntry(
     val uri: Uri,
@@ -19,50 +21,83 @@ data class MediaEntry(
 
 object MediaRepository {
 
-    fun load(context: Context): List<MediaEntry> {
-        val all = mutableListOf<Pair<Long, MediaEntry>>()
-        query(context, android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false, all)
-        query(context, android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, all)
-        return all.sortedByDescending { it.first }.map { it.second }
+    /** Lê fotos, GIFs e vídeos da pasta escolhida (e subpastas), do mais recente ao mais antigo. */
+    fun loadFolder(context: Context, tree: Uri): List<MediaEntry> {
+        val out = mutableListOf<Pair<Long, MediaEntry>>()
+        walk(context, tree, DocumentsContract.getTreeDocumentId(tree), out)
+        return out.sortedByDescending { it.first }.map { it.second }
     }
 
-    private fun query(
+    private fun walk(
         context: Context,
-        collection: Uri,
-        isVideo: Boolean,
+        tree: Uri,
+        parentId: String,
         out: MutableList<Pair<Long, MediaEntry>>,
     ) {
-        val hasOrientation = Build.VERSION.SDK_INT >= 29
-        val projection = buildList {
-            add(MediaColumns._ID); add(MediaColumns.MIME_TYPE)
-            add(MediaColumns.WIDTH); add(MediaColumns.HEIGHT)
-            add(MediaColumns.DATE_ADDED)
-            if (hasOrientation) add(MediaColumns.ORIENTATION)
-        }.toTypedArray()
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId)
+        val projection = arrayOf(
+            Document.COLUMN_DOCUMENT_ID,
+            Document.COLUMN_MIME_TYPE,
+            Document.COLUMN_LAST_MODIFIED,
+        )
+        val files = mutableListOf<Triple<String, String, Long>>()
+        try {
+            context.contentResolver.query(children, projection, null, null, null)?.use { c ->
+                while (c.moveToNext()) {
+                    files += Triple(c.getString(0), c.getString(1).orEmpty(), c.getLong(2))
+                }
+            }
+        } catch (e: Exception) {
+            return
+        }
 
-        context.contentResolver.query(collection, projection, null, null, null)?.use { c ->
-            val idC = c.getColumnIndexOrThrow(MediaColumns._ID)
-            val mimeC = c.getColumnIndexOrThrow(MediaColumns.MIME_TYPE)
-            val wC = c.getColumnIndexOrThrow(MediaColumns.WIDTH)
-            val hC = c.getColumnIndexOrThrow(MediaColumns.HEIGHT)
-            val dC = c.getColumnIndexOrThrow(MediaColumns.DATE_ADDED)
-            val oC = if (hasOrientation) c.getColumnIndexOrThrow(MediaColumns.ORIENTATION) else -1
-
-            while (c.moveToNext()) {
-                var w = c.getInt(wC).takeIf { it > 0 } ?: 1
-                var h = c.getInt(hC).takeIf { it > 0 } ?: 1
-                val rot = if (oC >= 0) c.getInt(oC) else 0
-                if (rot == 90 || rot == 270) { val t = w; w = h; h = t }
-
-                val mime = c.getString(mimeC).orEmpty()
-                out += c.getLong(dC) to MediaEntry(
-                    uri = ContentUris.withAppendedId(collection, c.getLong(idC)),
-                    isVideo = isVideo,
-                    isGif = mime == "image/gif",
-                    width = w,
-                    height = h,
-                )
+        for ((id, mime, modified) in files) {
+            when {
+                mime == Document.MIME_TYPE_DIR -> walk(context, tree, id, out)
+                mime.startsWith("image/") || mime.startsWith("video/") -> {
+                    val uri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                    val isVideo = mime.startsWith("video/")
+                    val (w, h) = dimensions(context, uri, isVideo)
+                    out += modified to MediaEntry(uri, isVideo, mime == "image/gif", w, h)
+                }
             }
         }
+    }
+
+    private fun dimensions(context: Context, uri: Uri, isVideo: Boolean): Pair<Int, Int> {
+        var w = 0
+        var h = 0
+        var rotation = 0
+        try {
+            if (isVideo) {
+                val r = MediaMetadataRetriever()
+                try {
+                    r.setDataSource(context, uri)
+                    w = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                    h = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                    rotation = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                } finally {
+                    r.release()
+                }
+            } else {
+                context.contentResolver.openInputStream(uri)?.use {
+                    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeStream(it, null, o)
+                    w = o.outWidth; h = o.outHeight
+                }
+                context.contentResolver.openInputStream(uri)?.use {
+                    val exif = ExifInterface(it)
+                    val o = exif.getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
+                    )
+                    if (o == ExifInterface.ORIENTATION_ROTATE_90 || o == ExifInterface.ORIENTATION_ROTATE_270) {
+                        rotation = 90
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        if (w <= 0 || h <= 0) { w = 1; h = 1 }
+        return if (rotation == 90 || rotation == 270) h to w else w to h
     }
 }
