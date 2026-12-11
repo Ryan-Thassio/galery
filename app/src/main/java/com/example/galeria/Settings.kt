@@ -36,8 +36,8 @@ class AppSettings(private val prefs: SharedPreferences) {
     var color2 by mutableIntStateOf(prefs.getInt("c2", DEFAULT_C2)); private set
     var shuffle by mutableStateOf(prefs.getBoolean("shuffle", true)); private set
 
-    fun setNeon(v: Boolean) { neon = v; save() }
-    fun setShuffle(v: Boolean) { shuffle = v; save() }
+    fun updateNeon(v: Boolean) { neon = v; save() }
+    fun updateShuffle(v: Boolean) { shuffle = v; save() }
     fun setColors(a: Int, b: Int, persist: Boolean = true) {
         color1 = a; color2 = b
         if (persist) save()
@@ -106,7 +106,7 @@ fun SettingsDialog(s: AppSettings, onDismiss: () -> Unit) {
         title = { Text("Ajustes") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                SwitchRow("Fundo neon animado", s.neon) { s.setNeon(it) }
+                SwitchRow("Fundo neon animado", s.neon) { s.updateNeon(it) }
 
                 if (s.neon) {
                     Spacer(Modifier.height(8.dp))
@@ -152,7 +152,7 @@ fun SettingsDialog(s: AppSettings, onDismiss: () -> Unit) {
                 Spacer(Modifier.height(8.dp))
                 HorizontalDivider()
                 Spacer(Modifier.height(8.dp))
-                SwitchRow("Ordem aleatória ao abrir o app", s.shuffle) { s.setShuffle(it) }
+                SwitchRow("Ordem aleatória ao abrir o app", s.shuffle) { s.updateShuffle(it) }
             }
         },
     )
