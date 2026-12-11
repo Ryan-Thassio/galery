@@ -11,21 +11,35 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.random.Random
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val settings = AppSettings(getSharedPreferences(PREFS, Context.MODE_PRIVATE))
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                Surface(Modifier.fillMaxSize(), color = Color(0xFF111111)) { Root() }
+            val scheme = if (settings.neon)
+                darkColorScheme(primary = Color(settings.color1), onPrimary = Color.Black)
+            else darkColorScheme()
+            MaterialTheme(colorScheme = scheme) {
+                Box(Modifier.fillMaxSize()) {
+                    AppBackground(settings, Modifier.fillMaxSize())
+                    Surface(
+                        Modifier.fillMaxSize(),
+                        color = Color.Transparent,
+                        contentColor = Color.White,
+                    ) { Root(settings) }
+                }
             }
         }
     }
@@ -43,10 +57,22 @@ private fun savedFolder(context: Context): Uri? {
 }
 
 @Composable
-private fun Root() {
+private fun Root(settings: AppSettings) {
     val context = LocalContext.current
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var showSettings by remember { mutableStateOf(false) }
     var folder by remember { mutableStateOf(savedFolder(context)) }
     var reloadKey by remember { mutableIntStateOf(0) }
+    var raw by remember { mutableStateOf<List<MediaEntry>?>(null) }
+
+    // Muda a cada abertura do app, mas fica fixo enquanto o app está aberto.
+    val seed = rememberSaveable { System.nanoTime() }
+    val feed = remember { FeedState(seed) }
+    SideEffect { feed.shuffle = settings.shuffle }
+
+    val items = remember(raw, settings.shuffle) {
+        raw?.let { if (settings.shuffle) it.shuffled(Random(seed)) else it }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -59,8 +85,49 @@ private fun Root() {
         }
     }
 
-    val current = folder
-    if (current == null) {
+    LaunchedEffect(folder, reloadKey) {
+        val f = folder
+        if (f != null) {
+            raw = null
+            raw = withContext(Dispatchers.IO) { MediaRepository.loadFolder(context, f) }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TabRow(
+                selectedTabIndex = tab,
+                containerColor = Color.Transparent,
+                modifier = Modifier.weight(1f),
+            ) {
+                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Minha pasta") })
+                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Reddit") })
+            }
+            IconButton(onClick = { showSettings = true }) { Text("⚙", fontSize = 22.sp) }
+        }
+        if (tab == 0) {
+            LocalTab(
+                folder = folder,
+                items = items,
+                onReload = { reloadKey++ },
+                onPick = { picker.launch(null) },
+            )
+        } else {
+            FeedScreen(feed)
+        }
+    }
+
+    if (showSettings) SettingsDialog(settings) { showSettings = false }
+}
+
+@Composable
+private fun LocalTab(
+    folder: Uri?,
+    items: List<MediaEntry>?,
+    onReload: () -> Unit,
+    onPick: () -> Unit,
+) {
+    if (folder == null) {
         // Primeira abertura: pede a pasta padrão.
         Column(
             Modifier.fillMaxSize().padding(32.dp),
@@ -74,34 +141,26 @@ private fun Root() {
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(24.dp))
-            Button(onClick = { picker.launch(null) }) { Text("Escolher pasta") }
+            Button(onClick = onPick) { Text("Escolher pasta") }
         }
         return
     }
 
-    var items by remember { mutableStateOf<List<MediaEntry>?>(null) }
-    LaunchedEffect(current, reloadKey) {
-        items = null
-        items = withContext(Dispatchers.IO) { MediaRepository.loadFolder(context, current) }
-    }
-
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+    Column(Modifier.fillMaxSize()) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Galeria", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            TextButton(onClick = { reloadKey++ }) { Text("Atualizar") }
-            TextButton(onClick = { picker.launch(null) }) { Text("Trocar pasta") }
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = onReload) { Text("Atualizar") }
+            TextButton(onClick = onPick) { Text("Trocar pasta") }
         }
-
-        val list = items
         when {
-            list == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
-            list.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) {
+            items == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
+            items.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) {
                 Text("Nenhuma foto ou vídeo nesta pasta", textAlign = TextAlign.Center)
             }
-            else -> GalleryScreen(list)
+            else -> GalleryScreen(items)
         }
     }
 }

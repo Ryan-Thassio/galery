@@ -23,13 +23,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 
 /** Quantos vídeos tocam ao mesmo tempo (limite de decoders de hardware). */
-private const val MAX_AUTOPLAY = 4
+internal const val MAX_AUTOPLAY = 4
 
 @Composable
 fun GalleryScreen(items: List<MediaEntry>) {
@@ -103,7 +104,12 @@ private fun MediaCard(entry: MediaEntry, autoplay: Boolean, onClick: () -> Unit)
 
 /** Vídeo mudo em loop, sem controles. TextureView evita bugs de z-order em listas. */
 @Composable
-private fun AutoPlayVideo(uri: Uri, modifier: Modifier) {
+internal fun AutoPlayVideo(
+    uri: Uri,
+    modifier: Modifier,
+    thumb: Any? = uri,
+    onAspect: (Float) -> Unit = {},
+) {
     val context = LocalContext.current
     var firstFrame by remember { mutableStateOf(false) }
 
@@ -119,6 +125,11 @@ private fun AutoPlayVideo(uri: Uri, modifier: Modifier) {
     DisposableEffect(player) {
         val l = object : Player.Listener {
             override fun onRenderedFirstFrame() { firstFrame = true }
+            override fun onVideoSizeChanged(size: VideoSize) {
+                if (size.width > 0 && size.height > 0) {
+                    onAspect(size.width * size.pixelWidthHeightRatio / size.height)
+                }
+            }
         }
         player.addListener(l)
         onDispose { player.removeListener(l); player.release() }
@@ -129,9 +140,9 @@ private fun AutoPlayVideo(uri: Uri, modifier: Modifier) {
         modifier = modifier,
     )
     // Mantém o thumbnail por cima até o primeiro frame, evitando "piscar" preto.
-    if (!firstFrame) {
+    if (!firstFrame && thumb != null) {
         AsyncImage(
-            model = uri,
+            model = thumb,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = modifier,
@@ -142,7 +153,7 @@ private fun AutoPlayVideo(uri: Uri, modifier: Modifier) {
 /** Visualização em tela cheia (com som e controles para vídeos). */
 @OptIn(UnstableApi::class)
 @Composable
-private fun Viewer(entry: MediaEntry, onDismiss: () -> Unit) {
+internal fun Viewer(entry: MediaEntry, onDismiss: () -> Unit) {
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
