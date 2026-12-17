@@ -1,6 +1,5 @@
 package com.example.galeria
 
-import android.graphics.SurfaceTexture
 import android.net.Uri
 import android.view.TextureView
 import androidx.annotation.OptIn
@@ -23,29 +22,43 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
-import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 
 /** Quantos vídeos tocam ao mesmo tempo (limite de decoders de hardware). */
-internal const val MAX_AUTOPLAY = 4
+private const val MAX_AUTOPLAY = 4
 
 @Composable
-fun GalleryScreen(items: List<MediaEntry>) {
+fun GalleryScreen(items: List<MediaEntry>, active: Boolean) {
     val gridState = rememberLazyStaggeredGridState()
     var selected by remember { mutableStateOf<MediaEntry?>(null) }
+    var playing by remember { mutableStateOf(emptySet<Uri>()) }
+    val currentItems by rememberUpdatedState(items)
+    val isActive by rememberUpdatedState(active)
 
-    // Vídeos visíveis na tela (os primeiros MAX_AUTOPLAY tocam sozinhos).
-    val playingKeys by remember {
-        derivedStateOf {
-            gridState.layoutInfo.visibleItemsInfo
-                .mapNotNull { info -> items.getOrNull(info.index)?.takeIf { it.isVideo } }
-                .take(MAX_AUTOPLAY)
-                .map { it.uri }
-                .toSet()
+    // Otimização: os vídeos só (re)começam quando a rolagem para. Durante a rolagem
+    // nenhum player novo é criado, e tudo é pausado se o app sai da tela ou se há
+    // um item aberto em tela cheia.
+    LaunchedEffect(gridState) {
+        snapshotFlow {
+            when {
+                !isActive || selected != null -> emptySet<Uri>()
+                gridState.isScrollInProgress -> null
+                else -> gridState.layoutInfo.visibleItemsInfo
+                    .mapNotNull { currentItems.getOrNull(it.index)?.takeIf { e -> e.isVideo } }
+                    .take(MAX_AUTOPLAY)
+                    .map { it.uri }
+                    .toSet()
+            }
         }
+            .filterNotNull()
+            .distinctUntilChanged()
+            .collect { playing = it }
     }
 
     LazyVerticalStaggeredGrid(
@@ -56,10 +69,14 @@ fun GalleryScreen(items: List<MediaEntry>) {
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        items(items, key = { it.uri.toString() }) { entry ->
+        items(
+            items,
+            key = { it.uri.toString() },
+            contentType = { if (it.isVideo) 1 else 0 },
+        ) { entry ->
             MediaCard(
                 entry = entry,
-                autoplay = entry.uri in playingKeys,
+                autoplay = entry.uri in playing,
                 onClick = { selected = entry },
             )
         }
@@ -102,19 +119,18 @@ private fun MediaCard(entry: MediaEntry, autoplay: Boolean, onClick: () -> Unit)
     }
 }
 
-/** Vídeo mudo em loop, sem controles. TextureView evita bugs de z-order em listas. */
+/** Vídeo mudo em loop, sem controles, com buffer pequeno. TextureView evita bugs de z-order em listas. */
+@OptIn(UnstableApi::class)
 @Composable
-internal fun AutoPlayVideo(
-    uri: Uri,
-    modifier: Modifier,
-    thumb: Any? = uri,
-    onAspect: (Float) -> Unit = {},
-) {
+private fun AutoPlayVideo(uri: Uri, modifier: Modifier) {
     val context = LocalContext.current
     var firstFrame by remember { mutableStateOf(false) }
 
     val player = remember(uri) {
-        ExoPlayer.Builder(context).build().apply {
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(1500, 5000, 500, 1000)   // menos memória que o padrão
+            .build()
+        ExoPlayer.Builder(context).setLoadControl(loadControl).build().apply {
             setMediaItem(MediaItem.fromUri(uri))
             repeatMode = Player.REPEAT_MODE_ALL
             volume = 0f
@@ -125,11 +141,6 @@ internal fun AutoPlayVideo(
     DisposableEffect(player) {
         val l = object : Player.Listener {
             override fun onRenderedFirstFrame() { firstFrame = true }
-            override fun onVideoSizeChanged(size: VideoSize) {
-                if (size.width > 0 && size.height > 0) {
-                    onAspect(size.width * size.pixelWidthHeightRatio / size.height)
-                }
-            }
         }
         player.addListener(l)
         onDispose { player.removeListener(l); player.release() }
@@ -140,9 +151,9 @@ internal fun AutoPlayVideo(
         modifier = modifier,
     )
     // Mantém o thumbnail por cima até o primeiro frame, evitando "piscar" preto.
-    if (!firstFrame && thumb != null) {
+    if (!firstFrame) {
         AsyncImage(
-            model = thumb,
+            model = uri,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = modifier,
@@ -153,7 +164,7 @@ internal fun AutoPlayVideo(
 /** Visualização em tela cheia (com som e controles para vídeos). */
 @OptIn(UnstableApi::class)
 @Composable
-internal fun Viewer(entry: MediaEntry, onDismiss: () -> Unit) {
+private fun Viewer(entry: MediaEntry, onDismiss: () -> Unit) {
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),

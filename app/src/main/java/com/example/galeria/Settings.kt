@@ -35,10 +35,12 @@ class AppSettings(private val prefs: SharedPreferences) {
     var color1 by mutableIntStateOf(prefs.getInt("c1", DEFAULT_C1)); private set
     var color2 by mutableIntStateOf(prefs.getInt("c2", DEFAULT_C2)); private set
     var shuffle by mutableStateOf(prefs.getBoolean("shuffle", true)); private set
+    var animate by mutableStateOf(prefs.getBoolean("animate", true)); private set
 
     fun updateNeon(v: Boolean) { neon = v; save() }
     fun updateShuffle(v: Boolean) { shuffle = v; save() }
-    fun setColors(a: Int, b: Int, persist: Boolean = true) {
+    fun updateAnimate(v: Boolean) { animate = v; save() }
+    fun updateColors(a: Int, b: Int, persist: Boolean = true) {
         color1 = a; color2 = b
         if (persist) save()
     }
@@ -49,6 +51,7 @@ class AppSettings(private val prefs: SharedPreferences) {
             .putInt("c1", color1)
             .putInt("c2", color2)
             .putBoolean("shuffle", shuffle)
+            .putBoolean("animate", animate)
             .apply()
     }
 
@@ -65,20 +68,22 @@ fun AppBackground(s: AppSettings, modifier: Modifier = Modifier) {
         Box(modifier.background(Color(0xFF111111)))
         return
     }
-    val transition = rememberInfiniteTransition(label = "neon")
-    val t by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(24000, easing = LinearEasing), RepeatMode.Restart),
-        label = "t",
-    )
+    // Sem animação o fundo fica parado (não redesenha a cada frame, economiza bateria).
+    val anim: State<Float>? = if (s.animate) {
+        rememberInfiniteTransition(label = "neon").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(24000, easing = LinearEasing), RepeatMode.Restart),
+            label = "t",
+        )
+    } else null
     val c1 = Color(s.color1)
     val c2 = Color(s.color2)
     Box(
         modifier
             .background(Color(0xFF07070F))
             .drawBehind {
-                val a = t * 2f * PI.toFloat()
+                val a = (anim?.value ?: 0.12f) * 2f * PI.toFloat()
                 val r = size.maxDimension * 0.7f
                 val p1 = Offset(size.width * (0.5f + 0.4f * cos(a)), size.height * (0.30f + 0.25f * sin(a)))
                 val p2 = Offset(size.width * (0.5f - 0.4f * cos(a)), size.height * (0.75f - 0.25f * sin(a)))
@@ -109,6 +114,7 @@ fun SettingsDialog(s: AppSettings, onDismiss: () -> Unit) {
                 SwitchRow("Fundo neon animado", s.neon) { s.updateNeon(it) }
 
                 if (s.neon) {
+                    SwitchRow("Animar o fundo (gasta mais bateria)", s.animate) { s.updateAnimate(it) }
                     Spacer(Modifier.height(8.dp))
                     Text("Temas prontos", style = MaterialTheme.typography.labelLarge)
                     Spacer(Modifier.height(8.dp))
@@ -129,7 +135,7 @@ fun SettingsDialog(s: AppSettings, onDismiss: () -> Unit) {
                                             if (selected) Color.White else Color.Gray,
                                             CircleShape,
                                         )
-                                        .clickable { s.setColors(p.c1.toInt(), p.c2.toInt()) }
+                                        .clickable { s.updateColors(p.c1.toInt(), p.c2.toInt()) }
                                 )
                                 Text(p.name, style = MaterialTheme.typography.labelSmall)
                             }
@@ -139,12 +145,12 @@ fun SettingsDialog(s: AppSettings, onDismiss: () -> Unit) {
                     Spacer(Modifier.height(12.dp))
                     Text("Escolher cores", style = MaterialTheme.typography.labelLarge)
                     HueSlider("Cor 1", s.color1,
-                        onColor = { s.setColors(it, s.color2, persist = false) },
+                        onColor = { s.updateColors(it, s.color2, persist = false) },
                         onDone = { s.save() })
                     HueSlider("Cor 2", s.color2,
-                        onColor = { s.setColors(s.color1, it, persist = false) },
+                        onColor = { s.updateColors(s.color1, it, persist = false) },
                         onDone = { s.save() })
-                    TextButton(onClick = { s.setColors(AppSettings.DEFAULT_C1, AppSettings.DEFAULT_C2) }) {
+                    TextButton(onClick = { s.updateColors(AppSettings.DEFAULT_C1, AppSettings.DEFAULT_C2) }) {
                         Text("Restaurar cores padrão")
                     }
                 }
