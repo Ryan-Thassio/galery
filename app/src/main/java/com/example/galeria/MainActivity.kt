@@ -19,6 +19,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.random.Random
@@ -59,7 +61,6 @@ private fun savedFolder(context: Context): Uri? {
 @Composable
 private fun Root(settings: AppSettings) {
     val context = LocalContext.current
-    var tab by rememberSaveable { mutableIntStateOf(0) }
     var showSettings by remember { mutableStateOf(false) }
     var folder by remember { mutableStateOf(savedFolder(context)) }
     var reloadKey by remember { mutableIntStateOf(0) }
@@ -67,11 +68,20 @@ private fun Root(settings: AppSettings) {
 
     // Muda a cada abertura do app, mas fica fixo enquanto o app está aberto.
     val seed = rememberSaveable { System.nanoTime() }
-    val feed = remember { FeedState(seed) }
-    SideEffect { feed.shuffle = settings.shuffle }
-
     val items = remember(raw, settings.shuffle) {
         raw?.let { if (settings.shuffle) it.shuffled(Random(seed)) else it }
+    }
+
+    // Vídeos são pausados quando o app vai para segundo plano.
+    var active by remember { mutableStateOf(true) }
+    DisposableEffect(context) {
+        val lifecycle = (context as? ComponentActivity)?.lifecycle
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) active = false
+            else if (event == Lifecycle.Event.ON_START) active = true
+        }
+        lifecycle?.addObserver(observer)
+        onDispose { lifecycle?.removeObserver(observer) }
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -94,73 +104,41 @@ private fun Root(settings: AppSettings) {
     }
 
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TabRow(
-                selectedTabIndex = tab,
-                containerColor = Color.Transparent,
-                modifier = Modifier.weight(1f),
-            ) {
-                Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Minha pasta") })
-                Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Reddit") })
+        Row(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Galeria", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+            if (folder != null) {
+                TextButton(onClick = { reloadKey++ }) { Text("Atualizar") }
+                TextButton(onClick = { picker.launch(null) }) { Text("Trocar pasta") }
             }
             IconButton(onClick = { showSettings = true }) { Text("⚙", fontSize = 22.sp) }
         }
-        if (tab == 0) {
-            LocalTab(
-                folder = folder,
-                items = items,
-                onReload = { reloadKey++ },
-                onPick = { picker.launch(null) },
-            )
-        } else {
-            FeedScreen(feed)
-        }
-    }
 
-    if (showSettings) SettingsDialog(settings) { showSettings = false }
-}
-
-@Composable
-private fun LocalTab(
-    folder: Uri?,
-    items: List<MediaEntry>?,
-    onReload: () -> Unit,
-    onPick: () -> Unit,
-) {
-    if (folder == null) {
-        // Primeira abertura: pede a pasta padrão.
-        Column(
-            Modifier.fillMaxSize().padding(32.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Text("Bem-vindo!", style = MaterialTheme.typography.headlineMedium)
-            Spacer(Modifier.height(12.dp))
-            Text(
-                "Escolha a pasta com as fotos e vídeos que a galeria vai mostrar.",
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(24.dp))
-            Button(onClick = onPick) { Text("Escolher pasta") }
-        }
-        return
-    }
-
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = onReload) { Text("Atualizar") }
-            TextButton(onClick = onPick) { Text("Trocar pasta") }
-        }
         when {
+            folder == null -> Column(
+                Modifier.fillMaxSize().padding(32.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                // Primeira abertura: pede a pasta padrão.
+                Text("Bem-vindo!", style = MaterialTheme.typography.headlineMedium)
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    "Escolha a pasta com as fotos e vídeos que a galeria vai mostrar.",
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(24.dp))
+                Button(onClick = { picker.launch(null) }) { Text("Escolher pasta") }
+            }
             items == null -> Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
             items.isEmpty() -> Box(Modifier.fillMaxSize(), Alignment.Center) {
                 Text("Nenhuma foto ou vídeo nesta pasta", textAlign = TextAlign.Center)
             }
-            else -> GalleryScreen(items)
+            else -> GalleryScreen(items, active)
         }
     }
+
+    if (showSettings) SettingsDialog(settings) { showSettings = false }
 }
